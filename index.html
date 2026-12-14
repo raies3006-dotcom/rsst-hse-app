@@ -252,9 +252,19 @@ svg.chart{display:block;width:100%;height:auto}
   .tbl td.c{text-align:right}
 }
 .fhide{display:none!important}.pt-f{font-size:10px;font-weight:700;color:#5A6672;background:#F2F5F8;border-radius:6px;padding:2px 6px}.pt-due{font-size:11px;color:#5A6672;margin-top:6px}.late{color:#C0392B}
-.grid1{display:block}</style>
+.grid1{display:block}#login{position:fixed;inset:0;z-index:300;background:linear-gradient(160deg,#0F2540,#21456F 60%,#2E5A8A);display:flex;align-items:center;justify-content:center;padding:20px}
+.lg-card{background:#fff;border-radius:20px;padding:22px;width:100%;max-width:340px;text-align:center;box-shadow:var(--shadow-l)}
+.lg-card h2{margin:0 0 4px;color:var(--navy2);font-size:18px}
+.lg-card input{width:100%;margin:14px 0 8px;border:1px solid var(--bord);border-radius:12px;padding:13px;font-size:22px;text-align:center;letter-spacing:8px}
+#pinErr{color:var(--rouge);font-size:12.5px;min-height:18px;margin-bottom:8px}
+</style>
 </head>
 <body>
+
+<div id="login" class="hidden"><div class="lg-card"><h2>RSST HSE</h2>
+<div class="muted">Entrez votre code secret</div>
+<input id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="••••">
+<div id="pinErr"></div><button class="btn green block" id="pinBtn">Connexion</button></div></div>
 
 <div id="splash">
   <div class="sp-logo">
@@ -280,6 +290,7 @@ svg.chart{display:block;width:100%;height:auto}
       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm-8 14H8v-6h3v6Zm5 0h-3v-9h3v9Zm0-11H8V4h8v2Z"/></svg>
       Sheet
     </button>
+    <button class="linkSheet" id="btnLogout" style="margin-left:6px">Quitter</button>
   </div>
 </header>
 
@@ -538,7 +549,7 @@ var API_URL='https://script.google.com/macros/s/AKfycbwkRayl6gOnrPhithvUAV2DrdVn
 function gs(fn,args){
   return new Promise(function(res,rej){
     if(typeof google==='undefined'||!google.script||!google.script.run){
-      fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn:fn,args:args||[]})}).then(function(r){ return r.json(); }).then(res,rej); return;
+      fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn:fn,args:args||[],token:LS.get('tok','')})}).then(function(r){ return r.json(); }).then(function(j){ if(j&&j.auth){ LS.del('tok'); showLogin(j.error); rej(new Error(j.error||'Session expirée')); } else res(j); },rej); return;
     }
     var r=google.script.run.withSuccessHandler(res).withFailureHandler(function(e){ rej(e); });
     r[fn].apply(r,args||[]);
@@ -575,11 +586,38 @@ function go(v){
   if(v==='accueil') renderAccueil();
 }
 
+/* ======================= CONNEXION PAR CODE ======================= */
+function showLogin(msg){
+  $('splash').classList.add('off'); $('login').classList.remove('hidden');
+  $('pinErr').textContent=msg||''; $('pinIn').value=''; setTimeout(function(){ $('pinIn').focus(); },200);
+}
+function doLogin(){
+  var pin=$('pinIn').value.trim(); if(!pin) return;
+  $('pinBtn').disabled=true; $('pinErr').textContent='';
+  fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn:'login',args:[pin]})})
+  .then(function(r){ return r.json(); }).then(function(r){
+    $('pinBtn').disabled=false;
+    if(!r||!r.ok){ $('pinErr').textContent=(r&&r.error)||'Erreur'; $('pinIn').value=''; return; }
+    LS.set('tok',r.token); $('login').classList.add('hidden'); $('splash').classList.remove('off'); init();
+  }).catch(function(){ $('pinBtn').disabled=false; $('pinErr').textContent='Connexion impossible. Vérifiez internet.'; });
+}
+function applyUser(){
+  var adm=S.user&&S.user.role==='admin';
+  $('appSub').textContent=(S.user&&S.user.name?S.user.name+' · ':'')+(adm?'Administrateur':'Superviseur');
+  document.querySelector('.tab[data-go="points"]').classList.toggle('hidden',!adm);
+  document.querySelector('.tabbar-in').style.gridTemplateColumns='repeat('+(adm?5:4)+',1fr)';
+}
+function logout(){
+  function done(){ LS.del('tok'); for(var i=localStorage.length-1;i>=0;i--){ var k=localStorage.key(i); if(k&&k.indexOf('rsst_draft')===0) localStorage.removeItem(k); } location.reload(); }
+  gs('logout',[]).then(done,done);
+}
+function start(){ if(LS.get('tok','')) init(); else showLogin(); }
+
 /* ======================= INIT ======================= */
 function init(){
   gs('getInit').then(function(d){
     if(!d||!d.ok) throw new Error('Init KO');
-    S.today=d.today; S.ssUrl=d.ssUrl; S.cible=d.tauxCible||95;
+    S.user=d.user||{}; applyUser(); S.today=d.today; S.ssUrl=d.ssUrl; S.cible=d.tauxCible||95;
     S.date=d.today; S.sections=d.sections;
     S.todayLabel=d.now;
     REF=d.ref;
@@ -1425,8 +1463,10 @@ document.addEventListener('DOMContentLoaded',function(){
   };
   $('btnPreview').onclick=function(){ printDay(S.date); };
   $('btnSave').onclick=doSave;
-
-  init();
+  $('pinBtn').onclick=doLogin;
+  $('pinIn').onkeydown=function(e){ if(e.key==='Enter') doLogin(); };
+  $('btnLogout').onclick=logout;
+  start();
 });
 </script>
 <script>if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js'); }</script>
